@@ -436,6 +436,23 @@ const reg = circuit([['BT1', 'Battery', '9V'], ['U1', 'REG', 'AMS1117-3.3'], ['C
     && (pm?.detail ?? []).some(d => /2\.64 V.*3 V보다 낮을 수/.test(d)) && /레벨 시프터/.test(pm?.fix ?? '')
     && is(rsEsp, 'op_level', 'warn', 'RXD', /5 V로 도는 U1/) && !same.some(r => r.rule === 'op_level'),
     `${show(mixed, 'op_level')} | ${show(rsEsp, 'op_level')} | ${show(same, 'op_level')}`)
+  // O7n: a fuse against the motor it feeds (Littelfuse FUSEOLOGY D.1.1, 2026-11-30): 2 A with a 1 A motor passes
+  // (≤ 1.5 A); 1.25 A with 1 A warns (over 0.9375 A) offering 1.33 A; 1 A with 1.2 A is an error; a motor with no current
+  // written is unknown; a fuse feeding only an LED is not judged; the motor behind a switch still counts
+  const fused = (fuse: string, motor: string, viaSwitch = false) => run(circuit(
+    [['BT1', 'Battery', '12V'], ['F1', 'Fuse', fuse], ['J1', 'Conn_01x02', motor], ['Q1', 'Q_NMOS', 'IRLZ44N'], ['D1', 'D', '1N4007'], ['R1', 'R', '10k'],
+      ...(viaSwitch ? [['SW1', 'SW', ''] as [string, string, string]] : [])],
+    [['+12V', 'BT1.1', 'F1.1'], ['VF', 'F1.2', ...(viaSwitch ? ['SW1.1'] : ['J1.1', 'D1.2'])], ...(viaSwitch ? [['VSW', 'SW1.2', 'J1.1', 'D1.2'] as [string, ...string[]]] : []),
+      ['OUT', 'J1.2', 'D1.1', 'Q1.2'], ['GATE', 'Q1.1', 'R1.1'], ['GND', 'BT1.2', 'Q1.3', 'R1.2']]))
+  const fOk = fused('2A', 'MOTOR 1A'), fNear = fused('1.25A', 'MOTOR 1A'), fOver = fused('1A', 'MOTOR 1.2A'), fUnk = fused('2A', 'MOTOR'), fSw = fused('1.25A', 'MOTOR 1A', true)
+  const fLed = run(circuit([['BT1', 'Battery', '9V'], ['F1', 'Fuse', '500mA'], ['R1', 'R', '470'], ['D1', 'LED', 'RED']],
+    [['+9V', 'BT1.1', 'F1.1'], ['VF', 'F1.2', 'R1.1'], ['LA', 'R1.2', 'D1.1'], ['GND', 'BT1.2', 'D1.2']]))
+  check('O7n fuse vs motor: 2 A / 1 A passes, 1.25 A / 1 A warns offering 1333 mA, 1 A / 1.2 A is an error, no motor current is unknown, an LED-only fuse is silent, a switch in between still counts',
+    is(fOk, 'op_fuse', 'pass', 'F1', /정격 2000 mA, 모터 평소 전류 1000 mA ≤ 75% 1500 mA/) && is(fNear, 'op_fuse', 'warn', 'F1', /75%\(938 mA\)를 넘는 1000 mA/)
+    && /1333 mA 이상/.test(pick(fNear, 'op_fuse', 'F1')?.fix ?? '') && is(fOver, 'op_fuse', 'error', 'F1', /끊어집니다/)
+    && is(fUnk, 'op_fuse', 'unknown', 'F1', /J1의 전류를 몰라/) && !fLed.some(r => r.rule === 'op_fuse') && is(fSw, 'op_fuse', 'warn', 'F1')
+    && (pick(fOk, 'op_fuse', 'F1')?.detail ?? []).some(d => /FUSEOLOGY.*D\. Current Rating 1\.1/.test(d)),
+    [fOk, fNear, fOver, fUnk, fLed, fSw].map(r => show(r, 'op_fuse')).join(' | ') + ` | fix ${pick(fNear, 'op_fuse', 'F1')?.fix}`)
   // an LM1117-3.3 (limits not looked up) still gives its output 3.3 V: 0.1 Ω from that output to GND is 109 W
   // (2026-11-03 tour, S28: the power circuit's R1 "출력 전압 모니터링" sat from VOUT to GND and only 판단 불가 showed);
   // only a voltage after a dash is read (review of 2026-11-03): 2.85 is not 2.8 (2.85² ÷ 0.1 = 81.2 W), a package

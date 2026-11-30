@@ -70,6 +70,7 @@ const POLOLU_A4988 = 'Pololu A4988 Stepper Motor Driver Carrier 제품 페이지
 const TI_75176 = 'TI SN65176B/SN75176B 데이터시트 SLLS101I'
 const NXP_I2C = 'NXP UM10204 I2C-bus specification and user manual Rev. 7.0 (2021-10-01)'
 const ESP32_DS = 'Espressif ESP32 Series Datasheet v5.3'
+const LF_FUSEOLOGY = 'Littelfuse FUSEOLOGY (자동차용 퓨즈 안내, PDF 2021-08-16)'
 // two 18650 lithium-ion cells, read 2026-11-14: Panasonic's sheet (batteryspace.com copy) and Murata's (murata.com)
 const PANA_NCR = 'Panasonic NCR18650B 데이터시트 VERSION 13.11 R1'
 const MURATA_VTC6 = 'Murata US18650VTC6 데이터시트 Version 001'
@@ -311,6 +312,12 @@ export const SPECS = {
     esp32_in_max: { v: 0.3, src: `${ESP32_DS} 표 5-3: VIH 최대 VDD + 0.3 V` },
     esp32_voh: { v: 0.8, src: `${ESP32_DS} 표 5-3: VOH 최소 0.8 × VDD` },
   } satisfies Record<'atmega_vih' | 'atmega_pin_max' | 'atmega_adc_src' | 'esp32_vih' | 'esp32_in_max' | 'esp32_voh', Num>,
+
+  // a fuse's continuous current (read 2026-11-30 from the PDF the user saved from littelfuse.com)
+  fuse: {
+    derate: { v: 0.75, src: `${LF_FUSEOLOGY} D. Current Rating 1.1 At Room Temperature: 25 °C에서 저절로 끊어지지 않게 정격을 보통 25% 줄여, 정격의 75%까지 쓴다 (예: 10 A 퓨즈는 7.5 A 넘게 쓰지 않음)` },
+    pulse: { v: 0, src: `${LF_FUSEOLOGY} C. Time-Current Characteristics: 퓨즈를 고를 때 시동 펄스를 정하고 퓨즈의 시간-전류 곡선과 비교한다` },
+  } satisfies Record<'derate' | 'pulse', Num>,
 
   // a lithium-ion cell: charged to this voltage, named by this one. A pack of n cells in series is n times these.
   // LiFePO4 and high-voltage (LiHV) cells charge to other voltages and are not read as lithium-ion

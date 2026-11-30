@@ -16,7 +16,7 @@ import { SPECS, assumedBjt, assumedMos, ledOf, type BjtSpec, type LedColor, type
 export type OpState = 'pass' | 'warn' | 'error' | 'unknown'
 export type OpRule =
   | 'op_data' | 'op_power' | 'op_short' | 'op_led' | 'op_flyback' | 'op_relay'
-  | 'op_drive' | 'op_switch' | 'op_rpower' | 'op_cap' | 'op_555' | 'op_reg' | 'op_stepper' | 'op_rs485' | 'op_feed' | 'op_i2c' | 'op_adc' | 'op_level'
+  | 'op_drive' | 'op_switch' | 'op_rpower' | 'op_cap' | 'op_555' | 'op_reg' | 'op_stepper' | 'op_rs485' | 'op_feed' | 'op_i2c' | 'op_adc' | 'op_level' | 'op_fuse'
 
 /** Rules in display order, with their Korean names. */
 export const OP_RULES: [OpRule, string][] = [
@@ -38,6 +38,7 @@ export const OP_RULES: [OpRule, string][] = [
   ['op_i2c', 'I2C 풀업'],
   ['op_adc', 'ADC 입력 분압'],
   ['op_level', '3.3 V·5 V 신호 연결'],
+  ['op_fuse', '퓨즈 정격'],
 ]
 
 export interface OpResult {
@@ -2864,6 +2865,65 @@ function checkLevels(x: Ctx): OpResult[] {
   return out
 }
 
+/**
+ * A fuse against the motors it feeds (2026-11-30): the motors on its load side, directly or through a closed switch,
+ * with the current their values give. At or over the rating it opens in normal use; over 75 % of it Littelfuse
+ * advises against (FUSEOLOGY D.1.1: derated 25 % at 25 °C so it does not blow by itself). A motor with no current
+ * written is 판단 불가; a fuse feeding no motor (LEDs, a few chips) is not judged. The start-up current is not
+ * computed: it goes against the fuse's time-current curve (C).
+ */
+function checkFuses(x: Ctx): OpResult[] {
+  const out: OpResult[] = []
+  const sp = SPECS.fuse
+  const source = (n: string) => x.on(n).some(nd => { const p = x.part(nd.ref); return !!p && (p.part === 'Battery' || (/^Conn_/.test(p.part) && !isMotor(p))) })
+  for (const f of x.of('Fuse')) {
+    const a = x.net(f.ref, 1), z = x.net(f.ref, 2)
+    if (!a || !z || a === z || x.isGnd(a) || x.isGnd(z)) continue
+    const down = source(a) && !source(z) ? z : source(z) && !source(a) ? a : null
+    if (!down) continue
+    // the load side, on through switches (taken as closed, as everywhere in these checks)
+    const seen = new Set([down]), queue = [down]
+    while (queue.length) {
+      const n = queue.shift()!
+      for (const nd of x.on(n)) {
+        const p = x.part(nd.ref)
+        if (p?.part !== 'SW') continue
+        const o = x.other(nd.ref, nd.pin)
+        if (o && !seen.has(o) && !x.isGnd(o)) { seen.add(o); queue.push(o) }
+      }
+    }
+    const motors = x.parts().filter(p => isMotor(p) && [...seen].some(n => x.on(n).some(nd => nd.ref === p.ref)))
+    if (!motors.length) continue
+    const res = (state: OpState, summary: string, detail: string[], fix?: string) =>
+      out.push({ rule: 'op_fuse', ref: f.ref, state, summary, detail, ...(fix ? { fix } : {}) })
+    const rated = parseAmps(f.value)
+    if (rated == null || rated <= 0) {
+      res('unknown', `${f.ref} 퓨즈 값 ${val(f.value)}에서 정격 전류를 읽지 못해 판단할 수 없습니다`, ['값에 정격 전류를 적습니다 (예: 2A, 500mA)'])
+      continue
+    }
+    const amps = motors.map(m => ({ m, i: parseAmps(m.value) }))
+    const unknown = amps.filter(a => a.i == null)
+    if (unknown.length) {
+      res('unknown', `${f.ref} 퓨즈 뒤 모터 ${unknown.map(a => a.m.ref).join('·')}의 전류를 몰라 퓨즈 정격을 판단할 수 없습니다`,
+        [`퓨즈 정격 ${mA(rated)}`, cite(sp.derate)], `모터 값에 데이터시트의 전류를 적습니다 (예: MOTOR 0.5A).`)
+      continue
+    }
+    const sum = amps.reduce((s, a) => s + a.i!, 0), keep = sp.derate.v * rated
+    const detail = [
+      `퓨즈 뒤 모터: ${amps.map(a => `${a.m.ref} ${mA(a.i!)}`).join(' + ')} = ${mA(sum)}`,
+      `퓨즈 ${f.ref} 정격 ${mA(rated)}, 평소 전류 권장 한도 ${mA(rated)} × 75% = ${mA(keep)}`,
+      cite(sp.derate),
+      `모터가 켜지는 순간의 큰 전류(시동 전류)는 계산하지 않았습니다: ${cite(sp.pulse)}`,
+    ]
+    const need = sum / sp.derate.v
+    const fix = `정격이 ${mA(need)} 이상인 퓨즈로 바꿉니다 (= 평소 전류 ${mA(sum)} ÷ 0.75). 시동 전류는 그 퓨즈 데이터시트의 시간-전류 곡선으로 확인합니다.`
+    if (sum >= rated - 1e-12) res('error', `${f.ref} 퓨즈 정격 ${mA(rated)}에 모터 전류 ${mA(sum)}가 평소에도 흘러, 쓰는 중에 퓨즈가 끊어집니다`, detail, fix)
+    else if (sum > keep + 1e-12) res('warn', `${f.ref} 퓨즈 정격 ${mA(rated)}의 75%(${mA(keep)})를 넘는 ${mA(sum)}가 흘러, 열 때문에 저절로 끊어질 수 있습니다`, detail, fix)
+    else res('pass', `${f.ref} 퓨즈 정격 ${mA(rated)}, 모터 평소 전류 ${mA(sum)} ≤ 75% ${mA(keep)}`, detail)
+  }
+  return out
+}
+
 function checkRegs(x: Ctx, reversedCaps: Set<string>): OpResult[] {
   const out: OpResult[] = []
   for (const r of x.of('REG')) {
@@ -3221,6 +3281,7 @@ function collect(c: OpCircuit, open: ReadonlySet<string>, force = false): { out:
   run('op_i2c', () => checkI2c(x))
   run('op_adc', () => checkAdcDividers(x))
   run('op_level', () => checkLevels(x))
+  run('op_fuse', () => checkFuses(x))
   return { out, pulled, noPull }
 }
 
